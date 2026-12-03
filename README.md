@@ -4,7 +4,7 @@ Proposta de arquitetura para a abertura de vendas de um megashow com estoque
 limitado e milhares de compradores simultâneos. O desenho considera ingressos
 sem assento marcado e uma unidade por admissão.
 
-![Diagrama da venda de ingressos. A fila virtual libera o checkout somente após a reserva no PostgreSQL. O pagamento confirmado gera a emissão assíncrona do ingresso.](architecture.svg)
+![Diagrama da venda de ingressos com fila virtual no Redis, reserva de estoque no PostgreSQL, gateway de pagamento, fila BullMQ e emissão assíncrona.](arquitetura-ingressos.png)
 
 ## Fila e admissão
 
