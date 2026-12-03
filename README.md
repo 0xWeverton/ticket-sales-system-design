@@ -1,60 +1,15 @@
-# Venda de ingressos em alta concorrência
+Pra esse cenário, eu entendo que temos três principais problemas p/ resolver: a quantidade de acessos simultâneos, a consistência do estoque de ingressos e a garantia de uma ordem justa de atendimento
 
-Proposta de arquitetura para a abertura de vendas de um megashow com estoque
-limitado e milhares de compradores simultâneos. O desenho considera ingressos
-sem assento marcado e uma unidade por admissão.
+Minha proposta seria trabalhar com uma fila virtual de espera antes mesmo de permitir que o usuário acesse o fluxo de compra. Dessa forma, conseguimos controlar quantas pessoas entram simultaneamente no sistema, respeitando a ordem de chegada registrada no servidor, sem depender da velocidade da internet do usuário durante o checkout
 
-![Diagrama da venda de ingressos com fila virtual no Redis, reserva de estoque no PostgreSQL, gateway de pagamento, fila BullMQ e emissão assíncrona.](arquitetura-ingressos.png)
+Uma CDN p/ distribuição de conteúdo estático, um WAF para proteção contra acessos abusivos e um load balancer para distribuir as requisições entre diferentes instâncias da aplicação, permitindo escalar horizontalmente conforme a demanda
 
-## Fila e admissão
+No backend, trabalharia com Node.js, Fastify, Redis e PostgreSQL. O Redis seria responsável pelo gerenciamento da fila virtual, enquanto o PostgreSQL seria a fonte de verdade para o estoque de ingressos
 
-A CDN serve a página de espera. O WAF aplica limites de requisições e controles
-contra bots. A fila no Redis registra uma posição por conta e evento. Na abertura,
-o sistema sorteia a ordem de quem já está na sala de espera. As novas entradas
-seguem a ordem em que chegam ao servidor (FIFO). Atualizações da página e
-reconexões recuperam a mesma posição.
+Ao iniciar uma compra, o ingresso seria reservado temporariamente por meio de uma operação atômica no banco de dados, caso o pagamento não seja concluído dentro do prazo estabelecido, o ingresso voltaria a ficar disponível. Isso evita que duas pessoas consigam comprar o mesmo ingresso, mesmo que estejam realizando a operação simultaneamente
 
-O controlador reserva estoque para o próximo da fila **antes** de emitir o token
-de checkout. Assim, quem entra depois não pode tomar um ingresso reservado
-enquanto o cliente anterior conclui o pagamento. O token vincula a reserva à
-conta e tem prazo definido pelo servidor. O controlador avança a fila após o
-commit e reutiliza a reserva se precisar repetir a operação. Durante falhas que
-comprometam a ordem da fila, o sistema pausa novas admissões.
+Também utilizaria mensageria para desacoplar processos como emissão dos ingressos e envio de notificações, além de garantir a idempotência no processamento dos pagamentos e webhooks
 
-## Estoque e pagamento
+Por fim, implementaria monitoramento da aplicação, métricas de utilização das filas, latência das requisições e disponibilidade dos serviços
 
-O PostgreSQL é a fonte de verdade. A API de checkout roda em instâncias Node.js
-com Fastify atrás de um balanceador. O controlador usa a seguinte atualização
-para tentar reservar uma unidade.
-
-```sql
-UPDATE ticket_inventory
-SET available = available - 1
-WHERE event_id = $1
-  AND available > 0
-RETURNING available;
-```
-
-A criação da reserva com prazo e identificador único de admissão ocorre na
-mesma transação. Se o `UPDATE` não retornar uma linha, não há vaga para abrir
-outro checkout. Quando todas as unidades restantes estão reservadas, a fila
-aguarda a liberação de estoque. A venda encerra quando todas estão confirmadas.
-
-Cada cobrança usa uma chave de idempotência vinculada ao pedido. A API valida a
-assinatura e deduplica os webhooks do gateway. A expiração e a confirmação
-disputam a mesma reserva no banco. Só uma transição pode vencer. A expiração
-devolve a unidade ao estoque uma única vez. Se a aprovação chegar depois do
-prazo ou após a liberação da reserva, o sistema concilia o pagamento e inicia
-um estorno idempotente.
-
-## Emissão e operação
-
-Com o pagamento aprovado e a reserva vigente, a transação confirma o pedido,
-registra o ingresso e grava o evento na outbox. Um processo publica o evento na
-fila BullMQ. Os workers disponibilizam o ingresso e enviam a notificação de
-forma idempotente. Falhas são reprocessadas com espera crescente. Ao esgotar as
-tentativas, o job segue para uma fila de falhas (DLQ).
-
-A fila absorve picos e libera compras de acordo com a capacidade do checkout e
-do banco. A equipe monitora tempo de espera, taxa de admissão, latência da API e
-do PostgreSQL, expiração de reservas e atraso na emissão para ajustar o limite.
+![Diagrama da arquitetura de venda de ingressos](arquitetura-ingressos.png)
